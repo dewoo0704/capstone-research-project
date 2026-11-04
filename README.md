@@ -1,32 +1,37 @@
+# Cross-Platform News Repurposing
 
-# Ninety Second Politics: Cross Platform Repurposing of Political News
+This replication package studies how four U.S. news outlets repurpose long-form YouTube videos as Instagram Reels. The corrected workflow uses 86 matched pairs and distinguishes the complete Reel from the sentence-overlap component.
 
-## 📌 Project Overview
-This repository contains the data, code, and analysis for the study, which examines how U.S. news outlets trim and repurpose long-form YouTube videos into Instagram Reels. The research investigates the supply side of short-form video news, focusing on how platform constraints influence **information loss** and **sensational framing**.
+## Main corrections
 
-## 🔍 Key Research Findings
-* **Information Distillation:** Trimming reduces redundancy, resulting in clips with higher lexical density (TTR) that appear more polished.
-* **Semantic Drift:** Despite higher density, there is statistically significant information loss (averaging 0.25) as background narratives and context are removed to fit time limits.
-* **Sensationalism Surge:** Repurposed clips show a modest but consistent increase in sensational framing compared to their original YouTube sources.
-* **Partisan Gatekeeping:** Evidence suggests that sensational framing rises most clearly when an event (e.g., the Minneapolis ICE incident) is politically unfavorable to an outlet's aligned audience.
+- Event windows use the Instagram publication time in UTC. The stress window is January 7–14, 2026, inclusive.
+- Text metrics use the same token stream for the sentiment numerator and denominator.
+- Figure 2 removes punctuation while retaining numbers and symbols. Its paired tests use the 86 matched pairs.
+- Sentence-BERT is applied to full transcripts through token-safe chunking and length-weighted document embeddings, avoiding silent truncation.
+- Semantic results are described as semantic distance or information loss; they do not directly count omitted facts.
 
-## 📂 Repository Structure
-Following best practices for reproducible research, this project is organized as follows:
-* `/data`: Contains raw transcripts and metadata collected via Instagram scrapers and the YouTube API.
-* `/scripts`: R scripts for text preprocessing and dictionary-based analysis using the `quanteda` package.
-* `/notebooks`:
-    * `capstone.Rmd`: Statistical tests for Lexical Diversity (TTR) and sentiment intensity.
-    * `BERT_capstone.ipynb`: Python implementation of **Sentence-BERT (all-MiniLM-L6-v2)** to calculate Cosine Similarity and semantic loss[cite: 198, 200].
-* `/results`: Visualizations including TTR comparison plots, semantic drift charts, and sentiment heatmaps.
+## Repository structure
 
-## 🛠️ Methodology & Tools
-* **Transcription:** All video audio was processed using **OpenAI Whisper (GPT-5.2 model)** to ensure high-quality, consistent transcripts.
-* **Sentiment Analysis:** Utilized the **Lexicoder Sentiment Dictionary (LSD2015)** to quantify emotional density.
-* **Information Loss:** Employed **Sentence-BERT** to map text into continuous vector spaces for measuring contextual integrity[cite: 198, 199].
+- `data/`: source and matched-pair data.
+- `scripts/capstone.R`: corrected text, event-window, table, and diagnostic analysis.
+- `scripts/preprocessing_sensitivity.R`: Figure 2 preprocessing comparison.
+- `scripts/chunked_bert.py`: full-transcript Sentence-BERT analysis.
+- `scripts/generate_figures.R`: publication-ready Figures 1–6.
+- `results/f1.png`–`results/f6.png`: 300 dpi figures sized for a U.S. Letter text block.
+- `results/figures/`: vector PDF versions.
+- `results/diagnostics/` and `results/tables/`: derived data used by the figures and manuscript tables.
 
-## 📝 Citation & Contact
-* **Author:** Jay Sheng-Te Wu
-* **Date:** April 2026
-* **Keywords:** Short-Form Video, Platform Repurposing, Political News, Information Loss, Sensational Framing.
-* **Note:** The author is a master’s student in Political Science at Columbia University. This study was completed as a master’s capstone paper under the supervision of faculty advisors.
+## Reproduce the analysis
 
+Run commands from the repository root:
+
+```bash
+Rscript scripts/capstone.R
+Rscript scripts/preprocessing_sensitivity.R
+python3 scripts/chunked_bert.py
+Rscript scripts/generate_figures.R
+```
+
+The R workflow requires `tidyverse`, `quanteda`, `lubridate`, `patchwork`, `scales`, and `ragg`. The Python workflow requires `numpy`, `pandas`, `scipy`, `torch`, `transformers`, `sentence-transformers`, and `matplotlib`. The BERT script uses `sentence-transformers/all-MiniLM-L6-v2` at the pinned model revision and runs locally on CPU; download that model to the Hugging Face cache before running in offline mode.
+
+The notebooks and original Word tables are retained as archival materials. The scripts and CSV files listed above contain the corrected analysis used for the current figures and reported values.

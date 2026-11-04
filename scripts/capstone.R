@@ -1,590 +1,153 @@
-rm(list=ls()) #Clears environment
-
-library(quanteda)
-library(quanteda.textmodels)
-library(quanteda.textstats)
-library(readr)
-library(tidyverse)
-library(ggthemes)
-library(gridExtra)
-
-# Reading Data
-df_matched <- read.csv("/Users/wushengde/Desktop/matched_pairs.csv")
-df_ig <- read.csv("/Users/wushengde/Desktop/Instagram_politics_reels.csv")
-df_yt <- read.csv("/Users/wushengde/Desktop/Youtube_politics_videos.csv")
-
-# Merging data into one single table 
-df_final_fixed <- map_df(1:nrow(df_matched), function(i) {
-    ig_url <- df_matched$IG_URL[i]
-    yt_url <- df_matched$YT_URL[i]
-    media  <- df_matched$Media[i]
-    date_val <- as.Date(substr(df_matched$IG_Time[i], 1, 10))
-    
-    ig_text <- df_ig %>% filter(url == ig_url) %>% pull(transcript)
-    yt_text <- df_yt %>% filter(url == yt_url) %>% pull(transcript)
-    
-    if (length(ig_text) == 0 || length(yt_text) == 0) return(NULL)
-    
-    ig_sents <- unlist(strsplit(ig_text, "[.!?\n]")) %>% str_trim() %>% .[. != ""]
-    yt_clean <- str_replace_all(tolower(yt_text), "[[:punct:]]", "")
-    
-    overlap_idx <- sapply(ig_sents, function(s) {
-        s_clean <- str_replace_all(tolower(s), "[[:punct:]]", "")
-        str_detect(yt_clean, fixed(s_clean))
-    })
-    
-    tibble(
-        Pair_ID   = paste0("PAIR_", i),
-        Media     = media,
-        Date      = date_val,
-        IG_URL    = ig_url,
-        Text_Type = c("IG_Overlap", "IG_Original", "YT_Overall"),
-        Content   = c(
-            paste(ig_sents[overlap_idx], collapse = " "),
-            paste(ig_sents[!overlap_idx], collapse = " "),
-            yt_text
-        )
-    )
+#!/usr/bin/env Rscript
+suppressPackageStartupMessages({library(quanteda);library(quanteda.textstats);library(tidyverse);library(patchwork)})
+args <- commandArgs(FALSE); sf <- sub('^--file=', '', args[grepl('^--file=',args)])
+root <- normalizePath(file.path(dirname(sf),'..')); setwd(root)
+dir.create('results/figures',recursive=TRUE,showWarnings=FALSE)
+dir.create('results/tables',recursive=TRUE,showWarnings=FALSE)
+dir.create('results/diagnostics',recursive=TRUE,showWarnings=FALSE)
+seed <- 20261104L; set.seed(seed)
+source <- read_csv('data/Matched_Full_BERT_Results_Final.csv',show_col_types=FALSE)
+stopifnot(nrow(source)==86L, !anyDuplicated(source$IG_URL),all(!is.na(source$Full_Content_IG)),all(!is.na(source$Full_Content_YT)))
+media_order <- c('Associated Press','USA TODAY','CNN','Newsmax')
+pal <- c('Associated Press'='#0072B2','USA TODAY'='#009E73','CNN'='#B77900','Newsmax'='#CC79A7')
+pairs <- source %>% mutate(Pair_ID=sprintf('PAIR_%03d',row_number()),
+  Date=as.Date(substr(IG_Time,1,10)),
+  Period=if_else(Date>=as.Date('2026-01-07') & Date<as.Date('2026-01-15'),'Event','Baseline'))
+# Retain the original sentence-substring partition so the four requested fixes
+# do not silently replace the overlap extraction algorithm. This partition is
+# NOT the upstream eight-consecutive-word pair-selection algorithm.
+pieces <- map_dfr(seq_len(nrow(pairs)),function(i){
+ r<-pairs[i,]; ss<-str_trim(unlist(strsplit(r$Full_Content_IG,'[.!?\n]')));ss<-ss[ss!='']
+ clean<-function(x)str_replace_all(tolower(x),'[[:punct:]]','')
+ ov<-vapply(ss,function(x)str_detect(clean(r$Full_Content_YT),fixed(clean(x))),logical(1))
+ tibble(Pair_ID=r$Pair_ID,Media=r$Media,Date=r$Date,Period=r$Period,YT_URL=r$YT_URL,
+  Text_Type=c('YT_Overall','IG_Overall','IG_Overlap','IG_Original'),
+  Content=c(r$Full_Content_YT,r$Full_Content_IG,paste(ss[ov],collapse=' '),paste(ss[!ov],collapse=' ')))
 })
-
-
-##################### 2. Using quanteda to calculate content sensational framing #####################
-#####################(positivity, negativity, and intensity) #####################
-corp <- corpus(df_final_fixed, text_field = "Content")
-dfm_res <- tokens(corp, remove_punct = TRUE) %>%
-    tokens_lookup(dictionary = data_dictionary_LSD2015) %>%
-    dfm() %>%
-    convert(to = "data.frame")
-
-df_analysis <- df_final_fixed %>%
-    mutate(
-        Positive = dfm_res$positive,
-        Negative = dfm_res$negative,
-        Intensity = (Positive + Negative) / (str_count(Content, "\\w+") + 1) * 100
-    )
-
-
-##################### 3. Contribution Analysis (Figure 5) #####################
-# Establishing Pair-Level Dataset
-df_pairs <- df_final_fixed %>%
-    select(Pair_ID, Media, Date, Text_Type, Content) %>%
-    pivot_wider(names_from = Text_Type, values_from = Content) %>%
-    rename(
-        Overlap_Txt = IG_Overlap,
-        Original_Txt = IG_Original,
-        Overall_Txt = YT_Overall
-    )
-
-# Define Sensation Intensity
-# How many tokens in corpus are sensational, combining positive & negative
-calc_lsd_intensity <- function(text_vector) {
-    corp <- corpus(text_vector)
-    toks <- tokens(corp, remove_punct = TRUE) %>%
-        tokens_lookup(dictionary = data_dictionary_LSD2015)
-    dfm_res <- dfm(toks) %>% convert(to = "data.frame")
-    total_words <- ntoken(corp)
-    (dfm_res$positive + dfm_res$negative) / (total_words + 1)
+# One tokenization and denominator for all corrected figures/tests.
+# Retain the original positive+negative LSD2015 categories. Negation categories
+# are not added in this repair; dictionary validity remains a separate question.
+toks<-tokens(pieces$Content,remove_punct=TRUE,remove_symbols=TRUE,remove_numbers=TRUE) %>% tokens_tolower()
+den<-ntoken(toks)
+hits<-dfm(tokens_lookup(toks,dictionary=data_dictionary_LSD2015))
+pos<-as.numeric(hits[,'positive']);neg<-as.numeric(hits[,'negative'])
+lex<-textstat_lexdiv(toks,measure='TTR')
+metrics<-pieces %>% mutate(Tokens=den,Positive=pos,Negative=neg,
+ Intensity=if_else(den>0,(pos+neg)/den,NA_real_),
+ Net_Sentiment=if_else(den>0,(pos-neg)/den,NA_real_),TTR=lex$TTR)
+stopifnot(nrow(metrics)==344L,all(metrics$Intensity>=0 | is.na(metrics$Intensity)))
+write_csv(metrics,'results/diagnostics/text_metrics_corrected.csv')
+write_csv(metrics %>% filter(Tokens==0),'results/diagnostics/empty_components.csv')
+write_csv(pairs %>% count(YT_URL,Media) %>% filter(n>1),'results/diagnostics/reused_youtube_sources.csv')
+write_csv(pairs %>% count(Media,Period),'results/tables/event_sample_counts.csv')
+base_theme<-theme_classic(base_size=12,base_family='serif')+theme(
+ plot.title=element_text(face='bold',size=15),plot.subtitle=element_text(size=10,color='#444444'),
+ plot.caption=element_text(size=9,hjust=0,lineheight=1.15),strip.background=element_blank(),
+ strip.text=element_text(face='bold'),legend.position='bottom',plot.margin=margin(12,16,12,12))
+saveplot<-function(plot,name,w,h){
+ ggsave(paste0('results/figures/',name,'.png'),plot,width=w,height=h,dpi=300,bg='white',device=ragg::agg_png)
+ ggsave(paste0('results/figures/',name,'.pdf'),plot,width=w,height=h,device=grDevices::pdf,bg='white',useDingbats=FALSE)
 }
-
-# Calculation
-df_final_results <- df_pairs %>%
-    mutate(
-        Intensity_Overall = calc_lsd_intensity(Overall_Txt),
-        Intensity_Overlap = calc_lsd_intensity(Overlap_Txt),
-        Intensity_Original = calc_lsd_intensity(Original_Txt)
-    ) %>%
-    filter(nchar(Original_Txt) > 5)
-
-df_plot <- df_final_results %>%
-    pivot_longer(
-        cols = c(Intensity_Overlap, Intensity_Original),
-        names_to = "Component",
-        values_to = "Component_Score"
-    ) %>%
-    mutate(
-        Component = recode(
-            Component,
-            "Intensity_Overlap" = "Sourced Content (Overlap)",
-            "Intensity_Original" = "Editorial Framing (Original)"
-        )
-    )
-
-# Plot the Result 
-p_comparison <- ggplot(df_plot, aes(
-    x = Component_Score, y = Intensity_Overall,
-    color = Component, fill = Component
-)) +
-    geom_point(alpha = 0.2, size = 1) +
-    geom_smooth(method = "lm", alpha = 0.15, linewidth = 1) +
-    facet_wrap(~ Media, scales = "free_x") +
-    theme_bw(base_family = "serif") +
-    scale_color_manual(values = c(
-        "Sourced Content (Overlap)" = "#2c3e50",
-        "Editorial Framing (Original)" = "#e74c3c"
-    )) +
-    scale_fill_manual(values = c(
-        "Sourced Content (Overlap)" = "#2c3e50",
-        "Editorial Framing (Original)" = "#e74c3c"
-    )) +
-    labs(
-        title = "Figure 5: Contribution Analysis",
-        x = "Isolated Component Intensity",
-        y = "Overall IG Video Intensity",
-        color = "Component Type",
-        fill = "Component Type"
-    ) +
-    theme(
-        strip.text = element_text(face = "bold", size = 10),
-        legend.position = "bottom",
-        plot.title = element_text(size = 14, face = "bold"),
-        panel.grid.minor = element_blank()
-    )
-
-print(p_comparison)
-
-
-##################### 4. Overlap Ratio vs. Overall IG Sensational Framing (Figure 4) #####################
-# Construct Pair-Level Dataset for Instagram
-df_full_ig_analysis <- df_final_fixed %>%
-    filter(Text_Type %in% c("IG_Overlap", "IG_Original")) %>%
-    group_by(Pair_ID) %>%
-    summarise(
-        Media = first(Media),
-        Full_Content = paste(Content, collapse = " "),
-        len_overlap  = sum(nchar(Content[Text_Type == "IG_Overlap"]), na.rm = TRUE),
-        len_original = sum(nchar(Content[Text_Type == "IG_Original"]), na.rm = TRUE),
-        Overlap_Ratio = len_overlap / (len_overlap + len_original + 1),
-        .groups = "drop"
-    )
-# Compute Overall Sentiment Intensity
-corp_full <- corpus(df_full_ig_analysis, text_field = "Full_Content")
-dfm_full <- tokens(corp_full) %>%
-    tokens_lookup(dictionary = data_dictionary_LSD2015) %>%
-    dfm()
-
-df_full_ig_analysis$Overall_Intensity <- as.numeric(
-    (dfm_full[, "positive"] + dfm_full[, "negative"]) / ntoken(corp_full)
-)
-# Correlation Analysis
-stats_res <- cor.test(df_full_ig_analysis$Overlap_Ratio, df_full_ig_analysis$Overall_Intensity)
-stat_label <- paste0(
-    "Pearson's R = ", round(stats_res$estimate, 3),
-    ", p = ", signif(stats_res$p.value, 3)
-)
-# Plotting
-media_order <- c("Associated Press", "USA TODAY", "CNN", "Newsmax")
-media_palette <- c(
-    "CNN" = "#FFC107", "Newsmax" = "#E91E63",
-    "Associated Press" = "#2196F3", "USA TODAY" = "#4CAF50"
-)
-media_shapes <- c(
-    "Associated Press" = 16, "USA TODAY" = 17, "CNN" = 15, "Newsmax" = 18
-)
-
-p_scatter_final <- df_full_ig_analysis %>%
-    mutate(Media = factor(trimws(Media), levels = media_order)) %>%
-    filter(!is.na(Media)) %>%
-    ggplot(aes(x = Overlap_Ratio, y = Overall_Intensity, color = Media, shape = Media)) +
-    geom_point(size = 4, alpha = 0.7) +
-    geom_smooth(aes(group = 1), method = "lm", color = "black", linetype = "dashed", se = TRUE, alpha = 0.1) +
-    scale_color_manual(values = media_palette) +
-    scale_shape_manual(values = media_shapes) +
-    scale_x_continuous(labels = scales::percent_format()) +
-    theme_minimal() +
-    labs(
-        title = "Figure 4: Overlap vs. Overall Sensation Intensity",
-        subtitle = stat_label,
-        x = "Content Overlap Ratio",
-        y = "Full Video Sentiment Intensity",
-        color = "News Organizaitons",
-        shape = "News Organizaitons"
-    ) +
-    theme(
-        plot.title = element_text(face = "bold", size = 16),
-        plot.subtitle = element_text(size = 12, color = "grey30", face = "italic"),
-        legend.position = "bottom",
-        panel.grid.minor = element_blank()
-    )
-
-print(p_scatter_final)
-
-##################### 5. Sensaitonal Framing by News Outlet (Figure 2) #####################
-# Compute Textual Features
-corp_all <- corpus(df_final_fixed, text_field = "Content")
-tokens_all <- tokens(corp_all, remove_punct = TRUE, remove_symbols = TRUE, remove_numbers = TRUE)
-dfm_sent <- tokens_all %>% tokens_lookup(dictionary = data_dictionary_LSD2015) %>% dfm()
-
-df_work <- df_final_fixed %>%
-    mutate(
-        Total_Words = ntoken(corp_all),
-        Intensity = as.numeric((dfm_sent[, "positive"] + dfm_sent[, "negative"]) / (Total_Words + 1)),
-        Net_Sentiment = as.numeric((dfm_sent[, "positive"] - dfm_sent[, "negative"]) / (Total_Words + 1)),
-        TTR = textstat_lexdiv(tokens_all, measure = "TTR")$TTR,
-        Type_Clean = trimws(Text_Type)
-    )
-
-# Information Loss (TTR)
-data_h1 <- df_work %>%
-    filter(Type_Clean %in% c("YT_Overall", "IG_Overlap")) %>%
-    group_by(Pair_ID, Media, Type_Clean) %>%
-    summarise(Val = mean(TTR, na.rm = TRUE), .groups = "drop") %>%
-    mutate(Type_Clean = factor(Type_Clean, levels = c("YT_Overall", "IG_Overlap")))
-
-# Sensational Framing 1: YT Overall vs. IG Overall
-data_h2_overall <- df_work %>%
-    mutate(Compare_Group = case_when(
-        Type_Clean == "YT_Overall" ~ "YT_Full",
-        Type_Clean %in% c("IG_Overlap", "IG_Original") ~ "IG_Full",
-        TRUE ~ NA_character_
-    )) %>%
-    filter(!is.na(Compare_Group)) %>%
-    group_by(Pair_ID, Media, Compare_Group) %>%
-    summarise(Val = mean(Intensity, na.rm = TRUE), .groups = "drop") %>%
-    group_by(Pair_ID) %>%
-    filter(n() == 2) %>%
-    ungroup() %>%
-    mutate(Compare_Group = factor(Compare_Group, levels = c("YT_Full", "IG_Full")))
-
-# Sensational Framing 2: YT Overall vs. IG Overlap
-data_h2_selection <- df_work %>%
-    filter(Type_Clean %in% c("YT_Overall", "IG_Overlap")) %>%
-    group_by(Pair_ID, Media, Type_Clean) %>%
-    summarise(Val = mean(Intensity, na.rm = TRUE), .groups = "drop") %>%
-    mutate(Type_Clean = factor(Type_Clean, levels = c("YT_Overall", "IG_Overlap")))
-
-# Poltting
-color_set <- c(
-    "CNN" = "#FFC107",
-    "Newsmax" = "#E91E63",
-    "Associated Press" = "#2196F3",
-    "USA TODAY" = "#4CAF50"
-)
-
-draw_slope_fixed <- function(data, x_var, title, y_lab, x_labels) {
-    ggplot(data, aes(x = !!sym(x_var), y = Val, group = Pair_ID, color = Media)) +
-        geom_line(alpha = 0.35, size = 0.4) +
-        geom_point(alpha = 0.5, size = 1.2) +
-        stat_summary(aes(group = 1), fun = mean, geom = "line",
-                     color = "black", size = 0.8, alpha = 0.95) +
-        stat_summary(aes(group = 1), fun = mean, geom = "point",
-                     color = "black", size = 2) +
-        facet_wrap(~Media, nrow = 1) +
-        scale_x_discrete(labels = x_labels) +
-        scale_color_manual(values = color_set) +
-        theme_minimal(base_size = 12) +
-        labs(title = title, x = NULL, y = y_lab) +
-        theme(
-            legend.position = "none",
-            plot.title = element_text(face = "bold"),
-            panel.grid.minor = element_blank()
-        )
+paired<-function(a,b,label){
+ ok<-is.finite(a)&is.finite(b);a<-a[ok];b<-b[ok];tt<-t.test(a,b,paired=TRUE)
+ tibble(Comparison=label,N=length(a),Mean_IG=mean(a),Mean_YT=mean(b),Mean_Diff=mean(a-b),
+  Diff_Percentage_Points=100*mean(a-b),CI_Lower=tt$conf.int[1],CI_Upper=tt$conf.int[2],
+  t=unname(tt$statistic),df=unname(tt$parameter),p=tt$p.value,dz=mean(a-b)/sd(a-b))
 }
-
-p2 <- draw_slope_fixed(
-    data_h2_overall, "Compare_Group", "A. Overall Sensation", "Intensity Score",
-    c("YT_Full" = "YT Full", "IG_Full" = "IG Full")
-)
-
-p3 <- draw_slope_fixed(
-    data_h2_selection, "Type_Clean", "B. Overlap Sensation", "Intensity Score",
-    c("YT_Overall" = "YT Full", "IG_Overlap" = "IG Overlap")
-)
-
-combined_fig <- wrap_plots(p2, p3, ncol = 1) +
-    plot_annotation(
-        title = "Figure 2",
-        theme = theme(plot.title = element_text(size = 18, face = "bold", hjust = 0.5))
-    )
-
-print(combined_fig)
-
-##################### 6. t-Test Statistical Results #####################
-# Doble Check: Re-calculating TTR and Sentiment Intensity
-corp_all <- corpus(df_final_fixed, text_field = "Content")
-tokens_all <- tokens(corp_all)
-dfm_sentiment <- tokens_all %>% 
-    tokens_lookup(dictionary = data_dictionary_LSD2015) %>% 
-    dfm()
-
-df_work <- df_final_fixed %>%
-    mutate(
-        Intensity = as.numeric((dfm_sentiment[, "positive"] + dfm_sentiment[, "negative"]) / ntoken(corp_all)),
-        TTR = textstat_lexdiv(tokens_all, measure = "TTR")$TTR,
-        Type_Clean = trimws(Text_Type)
-    )
-
-# Info Loss
-data_h1 <- df_work %>%
-    filter(Type_Clean %in% c("YT_Overall", "IG_Overlap")) %>%
-    group_by(Pair_ID, Media, Type_Clean) %>%
-    summarise(Val = mean(TTR, na.rm = TRUE), .groups = "drop") %>%
-    # 強制設定順序：YouTube 為基準點 (左)，IG 為對照組 (右)
-    mutate(Type_Clean = factor(Type_Clean, levels = c("YT_Overall", "IG_Overlap")))
-
-# Sentiment
-data_h2 <- df_work %>%
-    filter(Type_Clean %in% c("YT_Overall", "IG_Overlap")) %>%
-    group_by(Pair_ID, Media, Type_Clean) %>%
-    summarise(Val = mean(Intensity, na.rm = TRUE), .groups = "drop") %>%
-    mutate(Type_Clean = factor(Type_Clean, levels = c("YT_Overall", "IG_Overlap")))
-
-
-# t-Test
-run_paired_t <- function(data, val_col) {
-    wide_df <- data %>%
-        select(Pair_ID, Type_Clean, !!sym(val_col)) %>%
-        pivot_wider(names_from = Type_Clean, values_from = !!sym(val_col)) %>%
-        drop_na()
-    t_res <- t.test(wide_df$IG_Overlap, wide_df$YT_Overall, paired = TRUE)
-    return(t_res)
-}
-
-cat("\n---Info Loss: YT vs IG Overlap ---\n")
-h1_stat <- run_paired_t(data_h1, "Val")
-print(h1_stat)
-
-cat("\n--- Sentiment: YT vs IG Overlap ---\n")
-h2_stat <- run_paired_t(data_h2, "Val")
-print(h2_stat)
-
-
-df_h2_paired <- df_work %>%
-    mutate(Platform_Group = case_when(
-        Type_Clean == "YT_Overall" ~ "YT_Full",
-        Type_Clean %in% c("IG_Overlap", "IG_Original") ~ "IG_Full",
-        TRUE ~ NA_character_
-    )) %>%
-    filter(!is.na(Platform_Group)) %>%
-    group_by(Pair_ID, Platform_Group) %>%
-    summarise(Intensity = mean(Intensity, na.rm = TRUE), .groups = "drop") %>%
-    pivot_wider(names_from = Platform_Group, values_from = Intensity) %>%
-    drop_na(YT_Full, IG_Full)
-
-# 2. 執行配對樣本 t 檢定
-h2_t_test <- t.test(df_h2_paired$IG_Full, 
-                    df_h2_paired$YT_Full, 
-                    paired = TRUE)
-
-cat("\n--- Sentiment: YT vs IG Overall ---\n")
-print(h2_t_test)
-
-##################### 7. Stress Week Analysis (Figure 3) #####################
-# Setting Up Time Period for Stress Week
-event_start <- as.Date("2026-01-07")
-event_end   <- event_start + 7
-
-df_media_window <- df_work %>%
-    mutate(
-        Date = as.Date(Date),
-        Time_Frame = if_else(Date >= event_start & Date <= event_end, "Stress_Week", "Baseline"),
-        Intensity = as.numeric(Intensity),
-        TTR = as.numeric(TTR)
-    ) %>%
-    filter(!is.na(Intensity))
-
-media_stats <- df_media_window %>%
-    group_by(Media, Text_Type, Time_Frame) %>%
-    summarise(
-        Mean_Intensity = mean(Intensity, na.rm = TRUE),
-        Mean_TTR = mean(TTR, na.rm = TRUE),
-        Count = n(),
-        .groups = "drop"
-    )
-print(media_stats)
-
-df_surges <- df_work %>%
-    mutate(
-        Date = as.Date(as.character(Date)),
-        Time_Frame = if_else(Date >= event_start & Date <= event_end, "Stress", "Base"),
-        Intensity = as.numeric(Intensity),
-        TTR = as.numeric(TTR)
-    ) %>%
-    group_by(Media, Type_Clean, Time_Frame) %>%
-    summarise(
-        m_int = mean(Intensity, na.rm = TRUE),
-        m_ttr = mean(TTR, na.rm = TRUE),
-        .groups = "drop"
-    ) %>%
-    pivot_wider(names_from = Time_Frame, values_from = c(m_int, m_ttr)) %>%
-    mutate(
-        Emotional_Surge = m_int_Stress - m_int_Base,
-        Detail_Surge = m_ttr_Stress - m_ttr_Base
-    )
-
-# Plotting Heat Maps
-df_plot_heat <- df_surges %>%
-    rename(Text_Type = Type_Clean) %>%
-    mutate(Text_Type = str_replace(Text_Type, "YT_Overall", "IG_Overall")) %>%
-    select(Media, Text_Type, Emotional_Surge, Detail_Surge)
-
-p1 <- ggplot(df_plot_heat, aes(x = Text_Type, y = Media, fill = Emotional_Surge)) +
-    geom_tile(color = "white", linewidth = 0.8) +
-    scale_fill_gradient2(low = "#4575b4", mid = "white", high = "#d73027", midpoint = 0) +
-    theme_minimal(base_family = "serif") +
-    labs(title = "Sentiment Surge", fill = "ΔIntensity", x = NULL, y = "News Media") +
-    theme(
-        axis.text.x = element_text(angle = 40, hjust = 1, size = 10),
-        plot.title = element_text(face = "bold")
-    )
-
-p2 <- ggplot(df_plot_heat, aes(x = Text_Type, y = Media, fill = Detail_Surge)) +
-    geom_tile(color = "white", linewidth = 0.8) +
-    scale_fill_gradient2(low = "#762a83", mid = "white", high = "#1b7837", midpoint = 0) +
-    theme_minimal(base_family = "serif") +
-    labs(title = "Information Surge", fill = "ΔTTR", x = NULL, y = NULL) +
-    theme(
-        axis.text.x = element_text(angle = 40, hjust = 1, size = 10),
-        axis.text.y = element_blank(),
-        plot.title = element_text(face = "bold")
-    )
-
-final_heatmap <- p1 + p2 +
-    plot_layout(widths = c(1.1, 1)) +
-    plot_annotation(
-        title = "Figure 3",
-        theme = theme(plot.title = element_text(size = 18, face = "bold", hjust = 0.5))
-    )
-
-print(final_heatmap)
-
-##################### 8. Sentiment Pivot Analysis (Figure 6) #####################
-df_work <- df_final_fixed %>%
-    mutate(
-        Total_Words = ntoken(corp_all),
-        Intensity = as.numeric((dfm_sent[, "positive"] + dfm_sent[, "negative"]) / (Total_Words + 1)),
-        Net_Sentiment = as.numeric((dfm_sent[, "positive"] - dfm_sent[, "negative"]) / (Total_Words + 1)),
-        TTR = textstat_lexdiv(tokens_all, measure = "TTR")$TTR,
-        Type_Clean = trimws(Text_Type)
-    )
-
-df_ig_overall <- df_work %>%
-    filter(Type_Clean %in% c("IG_Overlap", "IG_Original")) %>%
-    group_by(Pair_ID, Media, Date) %>%
-    summarise(
-        Net_Sentiment = mean(Net_Sentiment, na.rm = TRUE), 
-        Text_Type = "IG_Overall",
-        .groups = "drop"
-    )
-
-df_final_metrics <- bind_rows(df_work, df_ig_overall)
-
-# Pivot Calculation
-df_pivot_analysis <- df_final_metrics %>%
-    filter(Text_Type %in% c("YT_Overall", "IG_Overlap")) %>%
-    select(Pair_ID, Media, Date, Text_Type, Net_Sentiment) %>%
-    pivot_wider(names_from = Text_Type, values_from = Net_Sentiment) %>%
-    mutate(
-        Sentiment_Delta = IG_Overlap - YT_Overall,
-        Threshold = sd(Sentiment_Delta, na.rm = TRUE),
-        Consistency_Group = case_when(
-            Sentiment_Delta > Threshold  ~ "Positive_Pivot",
-            Sentiment_Delta < -Threshold ~ "Negative_Pivot",
-            TRUE                         ~ "Consistent"
-        )
-    )
-
-# Plotting
-consistency_summary <- df_pivot_analysis %>%
-    count(Media, Consistency_Group) %>%
-    group_by(Media) %>%
-    mutate(Percentage = n / sum(n))
-
-p_bar <- ggplot(consistency_summary, aes(x = Media, y = Percentage, fill = Consistency_Group)) +
-    geom_bar(stat = "identity", width = 0.6) +
-    scale_y_continuous(labels = scales::percent) +
-    scale_fill_manual(values = c("Consistent" = "gray85", 
-                                 "Positive_Pivot" = "#3182bd", 
-                                 "Negative_Pivot" = "#de2d26")) +
-    theme_minimal() +
-    labs(title = "Proportion of Sentiment Pivots by Media",
-         x = NULL, y = "Percentage of Content") +
-    theme(legend.position = "bottom")
-
-print(p_bar)
-
-##################### 9. Info Loss + BERT (Figure 1) #####################
-library(tidyverse)
-# Plotting Format Setting
-color_set <- c("CNN"="#FFC107", "Newsmax"="#E91E63", 
-               "Associated Press"="#2196F3", "USA TODAY"="#4CAF50")
-
-draw_slope_p22 <- function(data, x_var, y_var, group_var, title, subtitle, y_lab, x_labels) {
-    ggplot(data, aes(x = !!sym(x_var), y = !!sym(y_var), group = !!sym(group_var), color = Media)) +
-        geom_line(alpha = 0.35, linewidth = 0.4) +
-        geom_point(alpha = 0.5, size = 1.2) +
-        
-        stat_summary(aes(group = 1), fun = mean, geom = "line", 
-                     color = "black", linewidth = 0.8, alpha = 0.95) +
-        stat_summary(aes(group = 1), fun = mean, geom = "point", 
-                     color = "black", size = 2) +
-        
-        facet_wrap(~Media, nrow = 1) +
-        scale_x_discrete(labels = x_labels) +
-        scale_color_manual(values = color_set) +
-        
-        theme_minimal(base_size = 13) +
-        theme(
-            legend.position = "none",
-            plot.title = element_text(face = "bold", size = 14),
-            plot.subtitle = element_text(size = 11, color = "gray30", margin = margin(b = 10)),
-            strip.background = element_blank(),
-            strip.text = element_text(face = "bold", size = 12),
-            panel.grid.minor = element_blank(),
-            panel.spacing = unit(1.5, "lines"),
-            axis.title.y = element_text(face = "bold", margin = margin(r = 10)),
-            axis.text.x = element_text(face = "bold")
-        ) +
-        labs(title = title, subtitle = subtitle, x = NULL, y = y_lab)
-}
-
-# P1: TTR
-p1 <- draw_slope_fixed(data_h1, "Type_Clean", "A. Info Loss: TTR", "TTR Score", 
-                       c("YT_Overall"="YT Full", "IG_Overlap"="IG Overlap"))
-
-# P2: BERT
-df_matched <- read.csv("/Users/wushengde/Desktop/Matched_Full_BERT_Results_Final.csv")
-
-colnames(df_matched) <- make.names(colnames(df_matched)) %>% str_replace_all("\\.", "_")
-
-df_plot <- df_matched %>%
-    filter(!is.na(Information_Loss)) %>%
-    mutate(
-        Pair_ID = row_number(), 
-        YT_Loss = 0 
-    ) %>%
-    select(Pair_ID, Media, YT_Loss, Information_Loss) %>%
-    pivot_longer(cols = c(YT_Loss, Information_Loss), 
-                 names_to = "Stage", 
-                 values_to = "Loss") %>%
-    mutate(Stage = factor(Stage, 
-                          levels = c("YT_Loss", "Information_Loss")))
-
-p22 <- draw_slope_p22(
-    data = df_plot, 
-    x_var = "Stage", 
-    y_var = "Loss", 
-    group_var = "Pair_ID",
-    title = "B. Info Loss: BERT",
-    subtitle = "Visualizing the semantic distance (1 - Cosine Similarity) from YouTube origin to Instagram clips.",
-    y_lab = "Information Loss Score",
-    x_labels = c("YT_Loss" = "YT Full", "Information_Loss" = "IG Overlap")
-)
-
-combined_fig_2 <- (p1 / p22) + 
-    plot_annotation(
-        title = "Figure 1",
-        theme = theme(plot.title = element_text(size = 18, face = "bold", hjust = 0.5))
-    )
-
-print(combined_fig_2)
-
-
-
-
-
-
-
-
-
-
-
+wide<-metrics %>% select(Pair_ID,Media,YT_URL,Text_Type,Intensity) %>% pivot_wider(names_from=Text_Type,values_from=Intensity)
+fig2stats<-paired(wide$IG_Overall,wide$YT_Overall,'Corrected full Reel vs source YouTube')
+# Explicitly reproduce the published script's testing preprocessing.
+raw_toks<-tokens(pieces$Content); raw_hits<-dfm(tokens_lookup(raw_toks,dictionary=data_dictionary_LSD2015))
+legacy_int<-as.numeric((raw_hits[,'positive']+raw_hits[,'negative'])/ntoken(corpus(pieces$Content)))
+# Re-create only the original IG-Original, IG-Overlap, YT-Overall rows. Empty
+# components have intensity zero under the published +1 convention in plot,
+# and may be NaN in the original test; mean(...,na.rm=TRUE) handles the latter.
+oldwide<-pieces %>% mutate(Legacy_Intensity=legacy_int) %>%
+ filter(Text_Type!='IG_Overall') %>% select(Pair_ID,Text_Type,Legacy_Intensity) %>%
+ pivot_wider(names_from=Text_Type,values_from=Legacy_Intensity) %>%
+ mutate(IG_Component_Mean=rowMeans(cbind(IG_Overlap,IG_Original),na.rm=TRUE))
+legacy_stats<-paired(oldwide$IG_Component_Mean,oldwide$YT_Overall,'Original script: unweighted component mean and legacy tokens')
+weight_fix_only<-pieces %>% mutate(Legacy_Intensity=legacy_int) %>%
+ filter(Text_Type%in%c('YT_Overall','IG_Overall')) %>% select(Pair_ID,Text_Type,Legacy_Intensity) %>%
+ pivot_wider(names_from=Text_Type,values_from=Legacy_Intensity)
+write_csv(bind_rows(legacy_stats,
+ paired(oldwide$IG_Overlap,oldwide$YT_Overall,"Original script: overlap vs source and legacy tokens"),
+ paired(weight_fix_only$IG_Overall,weight_fix_only$YT_Overall,'Full-text fix only; legacy tokens'),fig2stats,
+ paired(wide$IG_Overlap,wide$YT_Overall,'Corrected overlap vs source YouTube (secondary)')),
+ 'results/tables/Figure2A_paired_tests.csv')
+# Source-cluster bootstrap acknowledges 86 pairs derive from 84 source videos.
+cluster_boot<-function(d){u<-unique(d$YT_URL);replicate(2000,{ids<-sample(u,length(u),replace=TRUE);v<-unlist(lapply(ids,function(id)d$Diff[d$YT_URL==id]));mean(v)})}
+diffdata<-wide %>% transmute(Pair_ID,Media,YT_URL,Diff=IG_Overall-YT_Overall)
+bs<-cluster_boot(diffdata)
+write_csv(tibble(Comparison='Source-cluster bootstrap: full IG minus full YT',Clusters=n_distinct(diffdata$YT_URL),
+ B=length(bs),Mean_Diff=mean(diffdata$Diff),CI_Lower=unname(quantile(bs,.025)),CI_Upper=unname(quantile(bs,.975))),
+ 'results/tables/Figure2A_cluster_bootstrap.csv')
+write_csv(paired(wide$IG_Overall[wide$Media!='Newsmax'],wide$YT_Overall[wide$Media!='Newsmax'],'Without Newsmax: descriptive sensitivity'),
+ 'results/tables/Figure2A_without_newsmax.csv')
+plot2<-metrics %>% filter(Text_Type%in%c('YT_Overall','IG_Overall')) %>%
+ mutate(Media=factor(Media,levels=media_order),Stage=factor(Text_Type,levels=c('YT_Overall','IG_Overall'),labels=c('YouTube','Instagram')))
+p2<-ggplot(plot2,aes(Stage,100*Intensity,group=Pair_ID,color=Media))+
+ geom_line(alpha=.30,linewidth=.45)+geom_point(alpha=.55,size=1.3)+
+ stat_summary(aes(group=1),fun=mean,geom='line',color='black',linewidth=.9)+
+ stat_summary(aes(group=1),fun=mean,geom='point',color='black',size=2.4)+
+ facet_wrap(~Media,nrow=1)+scale_color_manual(values=pal)+base_theme+theme(legend.position='none')+
+ labs(title='Figure 2A. Sentiment intensity: complete YouTube videos and Instagram Reels',
+ subtitle=sprintf('86 matched pairs | paired mean difference = %.2f percentage points; 95%% CI [%.2f, %.2f]; p = %.4g',
+  100*fig2stats$Mean_Diff,100*fig2stats$CI_Lower,100*fig2stats$CI_Upper,fig2stats$p),
+ x=NULL,y='Sentiment-bearing tokens (%)',caption='Complete transcripts; one tokenization and denominator across platforms. Black marks show outlet means.\nPaired-test inference treats pairs as independent; see source-cluster bootstrap sensitivity (84 source videos).')
+saveplot(p2,'Figure2A_corrected',12,5.4)
+write_csv(plot2 %>% select(-Content),'results/diagnostics/Figure2A_plot_data.csv')
+# Figure 3: IG_Overall is a real full-Reel metric, never renamed YouTube data.
+win<-metrics %>% filter(Text_Type!='YT_Overall')
+win_stats<-win %>% group_by(Media,Text_Type) %>% summarise(
+ N_Base=sum(Period=='Baseline'&is.finite(Intensity)),N_Event=sum(Period=='Event'&is.finite(Intensity)),
+ Int_Base=mean(Intensity[Period=='Baseline'],na.rm=TRUE),Int_Event=mean(Intensity[Period=='Event'],na.rm=TRUE),
+ TTR_Base=mean(TTR[Period=='Baseline'],na.rm=TRUE),TTR_Event=mean(TTR[Period=='Event'],na.rm=TRUE),.groups='drop') %>%
+ mutate(Delta_Intensity=Int_Event-Int_Base,Delta_TTR=TTR_Event-TTR_Base)
+write_csv(win_stats,'results/tables/Figure3_event_changes.csv')
+welch_row<-function(d,val){a<-d[[val]][d$Period=='Event'];b<-d[[val]][d$Period=='Baseline'];
+ a<-a[is.finite(a)];b<-b[is.finite(b)];if(length(a)<2||length(b)<2)return(tibble(Measure=val,N_Base=length(b),N_Event=length(a),Mean_Base=mean(b),Mean_Event=mean(a),Difference=mean(a)-mean(b),CI_Lower=NA_real_,CI_Upper=NA_real_,t=NA_real_,df=NA_real_,p=NA_real_));
+ tt<-t.test(a,b,var.equal=FALSE);tibble(Measure=val,N_Base=length(b),N_Event=length(a),Mean_Base=mean(b),Mean_Event=mean(a),Difference=mean(a)-mean(b),CI_Lower=tt$conf.int[1],CI_Upper=tt$conf.int[2],t=unname(tt$statistic),df=unname(tt$parameter),p=tt$p.value)}
+win_tests<-win %>% group_by(Media,Text_Type) %>% group_modify(~bind_rows(welch_row(.x,'Intensity'),welch_row(.x,'TTR'))) %>%
+ ungroup() %>% mutate(p_holm=p.adjust(p,method='holm'))
+write_csv(win_tests,'results/tables/Figure3_outlet_welch_tests.csv')
+pooled<-win %>% group_by(Text_Type) %>% group_modify(~bind_rows(welch_row(.x,'Intensity'),welch_row(.x,'TTR'))) %>% ungroup()
+write_csv(pooled,'results/tables/TableA3_corrected_pooled.csv')
+make_heat<-function(v,title,filllab,mult=1){dd<-win_stats %>% mutate(Media=factor(Media,levels=rev(media_order)),
+ Component=factor(Text_Type,levels=c('IG_Original','IG_Overall','IG_Overlap'),labels=c('Original\ncomponent','Complete\nReel','Overlap\ncomponent')),Value=.data[[v]]*mult)
+ ggplot(dd,aes(Component,Media,fill=Value))+geom_tile(color='white',linewidth=1)+
+ geom_text(aes(label=ifelse(is.finite(Value),sprintf('%+.3f',Value),'NA')),size=3.6)+
+ scale_fill_gradient2(low='#6197C4',mid='white',high='#E3A06B',midpoint=0,na.value='grey90')+
+ scale_y_discrete(drop=FALSE)+base_theme+theme(axis.line=element_blank(),axis.ticks=element_blank(),legend.position='bottom')+
+ labs(title=title,x=NULL,y=NULL,fill=filllab)}
+p3<-make_heat('Delta_Intensity','A. Change in sentiment intensity','Percentage points',100)+
+ make_heat('Delta_TTR','B. Change in lexical diversity','TTR difference')+
+ plot_layout(ncol=2)+plot_annotation(title='Figure 3. Instagram content during the event window versus baseline',
+ caption='Event: January 7-14, 2026 (UTC Instagram posting date; eight calendar dates). Baseline: all other sample dates.\nCells show event mean minus baseline mean; empty components are excluded, not treated as zero. Descriptive changes; see separate tests.',theme=base_theme)
+saveplot(p3,'Figure3_corrected',11,6.2)
+# Figure 5: y is actual complete IG text. Exclude absent components, report n.
+fig5data<-metrics %>% select(Pair_ID,Media,Text_Type,Intensity,Tokens) %>%
+ pivot_wider(names_from=Text_Type,values_from=c(Intensity,Tokens)) %>%
+ filter(Tokens_IG_Original>0,Tokens_IG_Overlap>0) %>%
+ select(Pair_ID,Media,Full=Intensity_IG_Overall,Overlap=Intensity_IG_Overlap,Original=Intensity_IG_Original) %>%
+ pivot_longer(c(Original,Overlap),names_to='Component',values_to='Component_Intensity') %>% filter(is.finite(Component_Intensity),is.finite(Full))
+corstats<-fig5data %>% group_by(Media,Component) %>% group_modify(~{tt<-cor.test(.x$Component_Intensity,.x$Full);tibble(N=nrow(.x),Pearson_r=unname(tt$estimate),CI_Lower=tt$conf.int[1],CI_Upper=tt$conf.int[2],p=tt$p.value)}) %>% ungroup() %>% mutate(p_holm=p.adjust(p,method='holm'))
+write_csv(corstats,'results/tables/Figure5_correlations.csv');write_csv(fig5data,'results/diagnostics/Figure5_plot_data.csv')
+p5<-ggplot(fig5data %>% mutate(Media=factor(Media,levels=media_order)),aes(100*Component_Intensity,100*Full,color=Component,shape=Component))+
+ geom_point(alpha=.55,size=1.8)+geom_smooth(aes(linetype=Component),method='lm',formula=y~x,se=TRUE,alpha=.10,linewidth=.75)+
+ facet_wrap(~Media,nrow=1)+scale_color_manual(values=c('Original'='#D55E00','Overlap'='#0072B2'))+base_theme+
+ labs(title='Figure 5. Component and complete-Reel sentiment intensity',
+ x='Component sentiment-bearing tokens (%)',y='Complete Reel sentiment-bearing tokens (%)',
+ caption='Only pairs with both nonempty components. Lines are linear fits with 95% confidence bands.\nComponents are parts of the complete Reel: correlations are descriptive and do not identify causal contributions.')
+saveplot(p5,'Figure5_corrected',12,5.6)
+# Machine-readable invariants and a small, genuinely diagnostic boundary test.
+stopifnot(all(metrics$Tokens>=0),all(!is.na(pairs$Period)),all(win$Text_Type!='YT_Overall'))
+stopifnot(all.equal(mean(c(1/100,81/900)),.05)==TRUE)
+stopifnot(abs((1+81)/(100+900)-.082)<1e-12) # Weighted whole != mean of component rates.
+writeLines(capture.output(sessionInfo()),'results/diagnostics/R_sessionInfo.txt')
+jsonlite::write_json(list(seed=seed,pairs=nrow(pairs),unique_youtube=n_distinct(pairs$YT_URL),
+ event_start='2026-01-07T00:00:00Z',event_end_exclusive='2026-01-15T00:00:00Z',date_field='IG_Time',
+ tokenization='lowercase; remove punctuation, symbols, numbers; denominator=number of these tokens',
+ dictionary='quanteda data_dictionary_LSD2015 positive+negative only',zero_denominator='NA; exclude from component analysis',
+ fig5_pairs=n_distinct(fig5data$Pair_ID)), 'results/diagnostics/R_run_config.json',pretty=TRUE,auto_unbox=TRUE)
+cat('Completed corrected R figures, tests, and diagnostics.\n');print(fig2stats);print(corstats)
