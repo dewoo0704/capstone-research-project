@@ -37,6 +37,13 @@ df=pd.read_csv(ROOT/'data/Matched_Full_BERT_Results_Final.csv')
 assert len(df)==86 and df['IG_URL'].nunique()==86
 assert df[['Full_Content_YT','Full_Content_IG']].notna().all().all()
 df.insert(0,'Pair_ID',[f'PAIR_{i+1:03d}' for i in range(len(df))])
+# Use exactly the same sentence-overlap text as the corrected TTR and sentiment
+# analyses so Figure 1A and Figure 1B share one operational definition.
+overlap=pd.read_csv(OUT/'diagnostics/text_metrics_corrected.csv')
+overlap=overlap.loc[overlap['Text_Type'].eq('IG_Overlap'),['Pair_ID','Content']]
+assert len(overlap)==86 and overlap['Pair_ID'].is_unique
+df=df.merge(overlap.rename(columns={'Content':'IG_Overlap_Content'}),on='Pair_ID',how='left',validate='one_to_one')
+assert df['IG_Overlap_Content'].notna().all() and df['IG_Overlap_Content'].str.strip().ne('').all()
 legacy_loss=df['Information_Loss'].to_numpy(copy=True)
 # Use the same UTC Instagram-date event definition as corrected R; preserve old
 # YT-based Period in a separate column for a traceable assignment comparison.
@@ -47,7 +54,7 @@ df['Period']=np.where((ig_time>=pd.Timestamp('2026-01-07',tz='UTC')) &
 writecols=['Pair_ID','Media','IG_URL','YT_URL','IG_Time','YT_Time','Legacy_YT_Period','Period']
 df[writecols].to_csv(OUT/'diagnostics/BERT_event_assignments.csv',index=False)
 # Cache each unique transcript, preserving shared-source identity.
-texts=list(dict.fromkeys(df['Full_Content_YT'].tolist()+df['Full_Content_IG'].tolist()))
+texts=list(dict.fromkeys(df['Full_Content_YT'].tolist()+df['Full_Content_IG'].tolist()+df['IG_Overlap_Content'].tolist()))
 tok=model.tokenizer
 ids={text:tok.encode(text,add_special_tokens=False,truncation=False) for text in texts}
 assert all(len(v)>0 for v in ids.values())
@@ -86,8 +93,8 @@ def encode_documents(cap,label):
   vectors[text]=v/norm;nchunks[text]=n
  return vectors,nchunks
 
-def cos_scores(vec):
- return np.array([np.clip(np.dot(vec[y],vec[i]),-1,1) for y,i in zip(df.Full_Content_YT,df.Full_Content_IG)])
+def cos_scores(vec,target_column='Full_Content_IG'):
+ return np.array([np.clip(np.dot(vec[y],vec[i]),-1,1) for y,i in zip(df.Full_Content_YT,df[target_column])])
 
 # Boundary checks: every source token belongs to exactly one chunk, and all
 # chunks fit after decoding/re-tokenization. Test exact and over-boundary input.
@@ -104,15 +111,21 @@ df['Legacy_Published_Loss']=legacy_loss
 df['Chunked_Cosine']=cos_scores(primary)
 df['Chunked_Semantic_Distance']=1-df['Chunked_Cosine']
 df['Chunk128_Semantic_Distance']=1-cos_scores(small)
-for suffix,column in [('YT','Full_Content_YT'),('IG','Full_Content_IG')]:
+df['Chunked_Overlap_Cosine']=cos_scores(primary,'IG_Overlap_Content')
+df['Chunked_Overlap_Semantic_Distance']=1-df['Chunked_Overlap_Cosine']
+df['Chunk128_Overlap_Semantic_Distance']=1-cos_scores(small,'IG_Overlap_Content')
+for suffix,column in [('YT','Full_Content_YT'),('IG','Full_Content_IG'),('IG_Overlap','IG_Overlap_Content')]:
  df['Wordpieces_'+suffix]=df[column].map(lambda s:len(ids[s]))
  df['Chunks_'+suffix]=df[column].map(nprimary)
  df['Legacy_Truncated_'+suffix]=df['Wordpieces_'+suffix]>payload
 assert np.isfinite(df['Chunked_Semantic_Distance']).all()
 assert df['Chunked_Semantic_Distance'].between(-1e-10,2+1e-10).all()
+assert np.isfinite(df['Chunked_Overlap_Semantic_Distance']).all()
+assert df['Chunked_Overlap_Semantic_Distance'].between(-1e-10,2+1e-10).all()
 # No semantic-loss columns are overwritten; new results have explicit names.
 df.to_csv(OUT/'diagnostics/Matched_BERT_Chunked_Results.csv',index=False)
-metrics=['Legacy_Published_Loss','Legacy_Recomputed_Loss','Chunked_Semantic_Distance','Chunk128_Semantic_Distance']
+metrics=['Legacy_Published_Loss','Legacy_Recomputed_Loss','Chunked_Semantic_Distance','Chunk128_Semantic_Distance',
+ 'Chunked_Overlap_Semantic_Distance','Chunk128_Overlap_Semantic_Distance']
 summary=[]
 for metric in metrics:
  for outlet in list(df.Media.unique())+['Total Corpus']:
@@ -159,7 +172,7 @@ fig.savefig(OUT/'figures/BERT_chunked_corrected.png',dpi=300,facecolor='white');
 config=dict(model=MODEL,revision=REV,max_seq_length=max_len,special_tokens=special,primary_chunk_wordpieces=payload,sensitivity_chunk_wordpieces=128,overlap=0,
  pooling='Normalize each chunk embedding; weight by original wordpiece count; mean and normalize document vector',
  chunk_boundaries='Non-overlap, adjusted to avoid splitting WordPiece continuations; all source wordpieces covered',
- scope='Full YouTube transcript versus full Instagram Reel, not just exact-overlap sentences',
+ scope='Reports both full YouTube versus full Instagram Reel and full YouTube versus the retained Instagram overlap component',
  device='cpu',threads=args.threads,event_clock='Instagram UTC posting timestamp',event_start='2026-01-07T00:00:00Z',event_end_exclusive='2026-01-15T00:00:00Z',
  pairs=len(df),unique_youtube=df.YT_URL.nunique(),unique_documents=len(texts),
  yt_truncated_in_legacy=int(df.Legacy_Truncated_YT.sum()),ig_truncated_in_legacy=int(df.Legacy_Truncated_IG.sum()),

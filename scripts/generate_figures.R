@@ -91,9 +91,9 @@ p1a <- ggplot(ttr_data, aes(Stage, TTR, group = Pair_ID)) +
   theme(legend.position = "none")
 
 bert_summary <- bert %>% mutate(Media = factor(Media, levels = media_order)) %>%
-  group_by(Media) %>% summarise(mean_ci(Chunked_Semantic_Distance), .groups = "drop")
+  group_by(Media) %>% summarise(mean_ci(Chunked_Overlap_Semantic_Distance), .groups = "drop")
 bert_slope <- bert %>% transmute(Pair_ID, Media = factor(Media, levels = media_order),
-                                 `YouTube reference` = 0, `Instagram semantic distance` = Chunked_Semantic_Distance) %>%
+                                 `YouTube reference` = 0, `Instagram semantic distance` = Chunked_Overlap_Semantic_Distance) %>%
   pivot_longer(c(`YouTube reference`, `Instagram semantic distance`), names_to = "Stage", values_to = "Distance") %>%
   mutate(Stage = factor(Stage, levels = c("YouTube reference", "Instagram semantic distance")))
 p1b <- ggplot(bert_slope, aes(Stage, Distance, group = Pair_ID)) +
