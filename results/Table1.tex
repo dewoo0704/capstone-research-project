@@ -1,0 +1,42 @@
+\begin{table}[htbp]
+\centering
+\begin{threeparttable}
+\caption{\textbf{Semantic Distance Between YouTube Sources and Instagram Content}}
+\label{tab:semantic_loss}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccc@{}}
+\toprule
+\textbf{News Outlet} & \textbf{N} & \textbf{Mean Distance} & \textbf{SD} & \textbf{t-stat} \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{Panel A: YT full vs. IG full}} \\
+\addlinespace
+Newsmax & 47 & 0.171\textsuperscript{***} & 0.217 & 5.38 \\
+Associated Press & 15 & 0.219\textsuperscript{***} & 0.176 & 4.81 \\
+USA Today & 12 & 0.329\textsuperscript{***} & 0.200 & 5.70 \\
+CNN & 12 & 0.298\textsuperscript{***} & 0.188 & 5.50 \\
+\textbf{Total Corpus} & \textbf{86} & \textbf{0.219\textsuperscript{***}} & \textbf{0.210} & \textbf{9.64} \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{Panel B: YT full vs. IG overlap}} \\
+\addlinespace
+Newsmax & 47 & 0.278\textsuperscript{***} & 0.278 & 6.86 \\
+Associated Press & 15 & 0.281\textsuperscript{***} & 0.216 & 5.05 \\
+USA Today & 12 & 0.354\textsuperscript{***} & 0.193 & 6.36 \\
+CNN & 12 & 0.413\textsuperscript{***} & 0.181 & 7.92 \\
+\textbf{Total Corpus} & \textbf{86} & \textbf{0.308\textsuperscript{***}} & \textbf{0.247} & \textbf{11.57} \\
+\bottomrule
+\end{tabular*}
+
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Note:} Semantic Distance = $1 -$ BERT Cosine Similarity.
+Panel A compares full YouTube transcripts with complete Instagram Reels.
+Panel B compares the same sources with the overlap content retained in the Reels.
+Texts were divided into non-overlapping chunks of up to 254 wordpieces,
+and chunk embeddings were pooled using token-count weights.
+T-tests are one-sample tests against zero distance ($H_0: \mu = 0$);
+they do not test differences between panels.
+Semantic distance measures textual divergence, not the percentage of
+information or facts omitted.
+* $p<.05$, ** $p<.01$, *** $p<.001$.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}

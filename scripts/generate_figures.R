@@ -90,30 +90,33 @@ p1a <- ggplot(ttr_data, aes(Stage, TTR, group = Pair_ID)) +
   labs(title = "A. Lexical diversity (TTR)", x = NULL, y = "Type-token ratio") + theme_journal(8.5) +
   theme(legend.position = "none")
 
-bert_summary <- bert %>% mutate(Media = factor(Media, levels = media_order)) %>%
-  group_by(Media) %>% summarise(mean_ci(Chunked_Overlap_Semantic_Distance), .groups = "drop")
-bert_slope <- bert %>% transmute(Pair_ID, Media = factor(Media, levels = media_order),
-                                 `YouTube reference` = 0, `Instagram semantic distance` = Chunked_Overlap_Semantic_Distance) %>%
-  pivot_longer(c(`YouTube reference`, `Instagram semantic distance`), names_to = "Stage", values_to = "Distance") %>%
-  mutate(Stage = factor(Stage, levels = c("YouTube reference", "Instagram semantic distance")))
-p1b <- ggplot(bert_slope, aes(Stage, Distance, group = Pair_ID)) +
-  geom_line(color = "grey72", linewidth = .35, alpha = .6) +
-  geom_point(color = "grey55", size = .85, alpha = .7) +
-  stat_summary(aes(group = 1), fun = mean, geom = "line", color = "black", linewidth = 1) +
-  stat_summary(aes(group = 1), fun = mean, geom = "point", shape = 21, fill = "white", color = "black", size = 2.8, stroke = .8) +
-  facet_wrap(~Media, nrow = 1, labeller = as_labeller(media_short)) +
-  scale_x_discrete(labels = c("YouTube reference" = "YT full", "Instagram semantic distance" = "IG overlap")) +
-  labs(title = "B. Semantic distance (BERT)", x = NULL,
-       y = "Semantic distance\n(1 - cosine similarity)") + theme_journal(8.5) +
-  theme(legend.position = "none")
-
-p1 <- p1a / p1b +
-  plot_annotation(title = NULL,
-    caption = NULL,
-    theme = theme_journal(9))
-save_figure(p1, "Figure_1_journal", 6.5, 6.4)
+make_bert_panel <- function(column, label, title) {
+  d <- bert %>% transmute(Pair_ID, Media = factor(Media, levels = media_order),
+                           Reference = 0, Selected = .data[[column]]) %>%
+    pivot_longer(c(Reference, Selected), names_to = "Stage", values_to = "Distance") %>%
+    mutate(Stage = factor(Stage, levels = c("Reference", "Selected")))
+  ggplot(d, aes(Stage, Distance, group = Pair_ID)) +
+    geom_line(color = "grey72", linewidth = .35, alpha = .6) +
+    geom_point(color = "grey55", size = .85, alpha = .7) +
+    stat_summary(aes(group = 1), fun = mean, geom = "line", color = "black", linewidth = 1) +
+    stat_summary(aes(group = 1), fun = mean, geom = "point", shape = 21,
+                 fill = "white", color = "black", size = 2.8, stroke = .8) +
+    facet_wrap(~Media, nrow = 1, labeller = as_labeller(media_short)) +
+    scale_x_discrete(labels = c("Reference" = "YT full", "Selected" = label)) +
+    scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, .25)) +
+    labs(title = title, x = NULL, y = "Semantic distance\n(1 - cosine similarity)") +
+    theme_journal(8.5) + theme(legend.position = "none")
+}
+p1b <- make_bert_panel("Chunked_Semantic_Distance", "IG full", "B. Semantic distance (BERT): complete Reel")
+p1c <- make_bert_panel("Chunked_Overlap_Semantic_Distance", "IG overlap", "C. Semantic distance (BERT): retained overlap")
+p1 <- p1a / p1b / p1c + plot_annotation(title = NULL, caption = NULL, theme = theme_journal(9))
+save_figure(p1, "Figure_1_journal", 6.5, 8.0)
 write_csv(ttr_summary, file.path(out_dir, "data", "Figure_1A_summary.csv"))
-write_csv(bert_summary, file.path(out_dir, "data", "Figure_1B_summary.csv"))
+for (spec in list(c("Chunked_Semantic_Distance", "B"), c("Chunked_Overlap_Semantic_Distance", "C"))) {
+  summary <- bert %>% mutate(Media = factor(Media, levels = media_order)) %>%
+    group_by(Media) %>% summarise(mean_ci(.data[[spec[1]]]), .groups = "drop")
+  write_csv(summary, file.path(out_dir, "data", paste0("Figure_1", spec[2], "_summary.csv")))
+}
 
 # Figure 2: remove punctuation only; retain numbers and symbols, as requested.
 fig2 <- fig2_raw %>%
