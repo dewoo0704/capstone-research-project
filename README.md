@@ -1,4 +1,4 @@
-# The Second Cut: Cross-Platform Repurposing of Political News Videos
+# Cross-Platform Repurposing of Political News Videos
 
 Jay Sheng-Te Wu · Replication package
 
