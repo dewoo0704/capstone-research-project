@@ -1,31 +1,4 @@
-#!/usr/bin/env Rscript
-suppressPackageStartupMessages({
-  library(tidyverse)
-  library(patchwork)
-  library(scales)
-})
-
-args <- commandArgs(FALSE)
-script_arg <- sub("^--file=", "", args[grepl("^--file=", args)])
-project <- normalizePath(file.path(dirname(script_arg), ".."), mustWork = TRUE)
-out_dir <- file.path(project, "results", "journal_figures")
-dir.create(file.path(out_dir, "png"), recursive = TRUE, showWarnings = FALSE)
-dir.create(file.path(out_dir, "pdf"), recursive = TRUE, showWarnings = FALSE)
-dir.create(file.path(out_dir, "data"), recursive = TRUE, showWarnings = FALSE)
-dir.create(file.path(project, "results", "figures"), recursive = TRUE, showWarnings = FALSE)
-
-metrics_path <- file.path(project, "results/diagnostics/text_metrics_corrected.csv")
-bert_path <- file.path(project, "results/diagnostics/Matched_BERT_Chunked_Results.csv")
-event_path <- file.path(project, "results/tables/Figure3_event_changes.csv")
-event_tests_path <- file.path(project, "results/tables/Figure3_outlet_welch_tests.csv")
-fig2_path <- file.path(project, "results/diagnostics/preprocessing_pair_metrics.csv")
-
-metrics <- read_csv(metrics_path, show_col_types = FALSE)
-bert <- read_csv(bert_path, show_col_types = FALSE)
-event <- read_csv(event_path, show_col_types = FALSE)
-event_tests <- read_csv(event_tests_path, show_col_types = FALSE)
-fig2_raw <- read_csv(fig2_path, show_col_types = FALSE)
-
+out_dir='output'
 stopifnot(n_distinct(metrics$Pair_ID) == 86L, nrow(bert) == 86L)
 media_order <- c("Associated Press", "USA TODAY", "CNN", "Newsmax")
 media_short <- c("Associated Press" = "AP", "USA TODAY" = "USA Today", "CNN" = "CNN", "Newsmax" = "Newsmax")
@@ -60,13 +33,7 @@ save_figure <- function(p, stem, width, height) {
          dpi = 300, bg = "white", device = ragg::agg_png)
   ggsave(file.path(out_dir, "pdf", paste0(stem, ".pdf")), p, width = width, height = height,
          bg = "white", device = grDevices::pdf, useDingbats = FALSE)
-  figure_number <- stringr::str_extract(stem, "[1-6]")
-  ggsave(file.path(project, "results", paste0("f", figure_number, ".png")), p,
-         width = width, height = height, dpi = 300, bg = "white", device = ragg::agg_png)
-  ggsave(file.path(project, "results", "figures", paste0("f", figure_number, ".pdf")), p,
-         width = width, height = height, bg = "white", device = grDevices::pdf, useDingbats = FALSE)
 }
-
 mean_ci <- function(x) {
   x <- x[is.finite(x)]; n <- length(x); m <- mean(x); se <- sd(x) / sqrt(n)
   tibble(n = n, mean = m, lower = m - qt(.975, n - 1) * se, upper = m + qt(.975, n - 1) * se)
@@ -118,7 +85,7 @@ for (spec in list(c("Chunked_Semantic_Distance", "B"), c("Chunked_Overlap_Semant
   write_csv(summary, file.path(out_dir, "data", paste0("Figure_1", spec[2], "_summary.csv")))
 }
 
-# Figure 2: remove punctuation only; retain numbers and symbols, as requested.
+# Figure 2: remove punctuation only; retain numbers and symbols.
 fig2 <- fig2_raw %>%
   filter(Scheme == "Remove punctuation only; keep symbols and numbers",
          Text_Type %in% c("YT_Overall", "IG_Overall", "IG_Overlap")) %>%
@@ -160,18 +127,18 @@ save_figure(p2, "Figure_2_journal", 6.5, 6.4)
 write_csv(fig2, file.path(out_dir, "data", "Figure_2_plot_data.csv"))
 
 # Figure 3: event-minus-baseline estimates with Welch 95% intervals.
-f3 <- event_tests %>% filter(Measure %in% c("Intensity", "TTR")) %>%
+f3 <- bind_rows(event_tests %>% filter(Measure == "Intensity"), bert_event) %>%
   mutate(Media = factor(Media, levels = rev(media_order)),
          Component = factor(Text_Type, levels = c("IG_Overlap", "IG_Overall", "IG_Original"),
                             labels = c("Overlap component", "Complete Reel", "Original component")),
-         Panel = recode(Measure, Intensity = "A. Change in sentiment intensity", TTR = "B. Change in lexical diversity"),
+         Panel = recode(Measure, Intensity = "A. Change in sentiment intensity", BERT = "B. Change in semantic distance (BERT)"),
          Difference_plot = if_else(Measure == "Intensity", 100 * Difference, Difference),
          Lower_plot = if_else(Measure == "Intensity", 100 * CI_Lower, CI_Lower),
          Upper_plot = if_else(Measure == "Intensity", 100 * CI_Upper, CI_Upper),
          Direction = factor(if_else(Difference_plot >= 0, "Increase", "Decrease"), levels = c("Increase", "Decrease")))
 p3 <- ggplot(f3, aes(Difference_plot, Media, shape = Component, color = Direction)) +
   geom_vline(xintercept = 0, color = "grey35", linewidth = .55) +
-  geom_errorbarh(aes(xmin = Lower_plot, xmax = Upper_plot), height = .12, linewidth = .5,
+  geom_errorbar(orientation='y', aes(xmin = Lower_plot, xmax = Upper_plot), width = .12, linewidth = .5,
                  position = position_dodge(width = .55)) +
   geom_point(size = 2.5, position = position_dodge(width = .55)) +
   facet_wrap(~Panel, scales = "free_x", nrow = 1) +
@@ -181,91 +148,20 @@ p3 <- ggplot(f3, aes(Difference_plot, Media, shape = Component, color = Directio
   guides(color = guide_legend(nrow = 1, order = 1), shape = guide_legend(nrow = 1, order = 2)) +
   labs(title = NULL,
        subtitle = "Event-window mean minus baseline mean",
-       x = "Estimated change\n(percentage points for sentiment; TTR units for lexical diversity)", y = NULL,
+       x = "Estimated change\n(percentage points for sentiment; distance units for BERT)", y = NULL,
        caption = NULL) + theme_journal(8.5) +
   theme(legend.box = "vertical")
 save_figure(p3, "Figure_3_journal", 6.5, 5.3)
 write_csv(f3, file.path(out_dir, "data", "Figure_3_plot_data.csv"))
 
-# Figure 4: overlap share and complete-Reel sentiment intensity.
-f4wide <- metrics %>% select(Pair_ID, Media, Text_Type, Tokens, Intensity) %>%
-  pivot_wider(names_from = Text_Type, values_from = c(Tokens, Intensity)) %>%
-  transmute(Pair_ID, Media = factor(Media, levels = media_order),
-            Overlap_Ratio = Tokens_IG_Overlap / (Tokens_IG_Overlap + Tokens_IG_Original),
-            Reel_Intensity = Intensity_IG_Overall) %>% filter(is.finite(Overlap_Ratio), is.finite(Reel_Intensity))
-ct <- cor.test(f4wide$Overlap_Ratio, f4wide$Reel_Intensity)
-f4stat <- tibble(N = nrow(f4wide), Pearson_r = unname(ct$estimate), CI_Lower = ct$conf.int[1], CI_Upper = ct$conf.int[2], p = ct$p.value)
-p4 <- ggplot(f4wide, aes(100 * Overlap_Ratio, 100 * Reel_Intensity, shape = Media)) +
-  geom_point(size = 2.15, alpha = .72, fill = "white", color = "black", stroke = .7) +
-  geom_smooth(aes(group = 1), method = "lm", formula = y ~ x, se = TRUE,
-              color = "grey20", fill = "grey80", linewidth = .8, linetype = "solid") +
-  scale_shape_manual(values = media_shapes, labels = media_short) +
-  labs(title = NULL,
-       subtitle = sprintf("Pearson r = %.2f, 95%% CI [%.2f, %.2f], p = %.3f", f4stat$Pearson_r, f4stat$CI_Lower, f4stat$CI_Upper, f4stat$p),
-       x = "Reel tokens identified as overlapping with the YouTube source (%)",
-       y = "Complete-Reel sentiment-bearing tokens (%)",
-       caption = NULL) + theme_journal(9)
-save_figure(p4, "Figure_4_journal", 6.5, 5.2)
-write_csv(f4wide, file.path(out_dir, "data", "Figure_4_plot_data.csv")); write_csv(f4stat, file.path(out_dir, "data", "Figure_4_correlation.csv"))
-
-# Figure 5: corrected complete-Reel outcome and nonempty components.
-f5 <- metrics %>% select(Pair_ID, Media, Text_Type, Intensity, Tokens) %>%
-  pivot_wider(names_from = Text_Type, values_from = c(Intensity, Tokens)) %>%
-  filter(Tokens_IG_Original > 0, Tokens_IG_Overlap > 0) %>%
-  select(Pair_ID, Media, Complete_Reel = Intensity_IG_Overall,
-         `Overlap component` = Intensity_IG_Overlap, `Original component` = Intensity_IG_Original) %>%
-  pivot_longer(c(`Overlap component`, `Original component`), names_to = "Component", values_to = "Component_Intensity") %>%
-  mutate(Media = factor(Media, levels = media_order), Component = factor(Component, levels = names(component_shapes)))
-p5 <- ggplot(f5, aes(100 * Component_Intensity, 100 * Complete_Reel, shape = Component, linetype = Component)) +
-  geom_point(size = 1.65, alpha = .65, color = "grey25", fill = "white") +
-  geom_smooth(aes(fill = Component), method = "lm", formula = y ~ x, se = TRUE,
-              linewidth = .8, color = "grey20", alpha = .16) +
-  facet_wrap(~Media, nrow = 2, ncol = 2, labeller = as_labeller(media_short)) +
-  scale_shape_manual(values = component_shapes) + scale_linetype_manual(values = component_ltypes) +
-  scale_fill_manual(values = c("Overlap component" = "grey55", "Original component" = "grey75"), guide = "none") +
-  labs(title = NULL,
-       x = "Component sentiment-bearing tokens (%)", y = "Complete-Reel sentiment-bearing tokens (%)",
-       caption = NULL) + theme_journal(9)
-save_figure(p5, "Figure_5_journal", 6.5, 6.3)
-write_csv(f5, file.path(out_dir, "data", "Figure_5_plot_data.csv"))
-
-# Figure 6: accurately label the original one-SD threshold rule.
-f6wide <- metrics %>% filter(Text_Type %in% c("YT_Overall", "IG_Overlap")) %>%
-  select(Pair_ID, Media, Text_Type, Net_Sentiment) %>% pivot_wider(names_from = Text_Type, values_from = Net_Sentiment) %>%
-  mutate(Delta = IG_Overlap - YT_Overall)
-threshold <- sd(f6wide$Delta, na.rm = TRUE)
-f6sum <- f6wide %>%
-  mutate(Category = case_when(Delta > threshold ~ "Increase > 1 SD", Delta < -threshold ~ "Decrease > 1 SD", TRUE ~ "Within ±1 SD"),
-         Category = factor(Category, levels = c("Increase > 1 SD", "Within ±1 SD", "Decrease > 1 SD")),
-         Media = factor(Media, levels = media_order)) %>%
-  count(Media, Category, .drop = FALSE) %>% group_by(Media) %>% mutate(Proportion = n / sum(n)) %>% ungroup()
-p6 <- ggplot(f6sum, aes(Media, 100 * Proportion, fill = Category)) +
-  geom_col(width = .62, color = "white", linewidth = .6) +
-  geom_text(aes(label = if_else(Proportion >= .05, sprintf("%.0f%%", 100 * Proportion), "")),
-            position = position_stack(vjust = .5), size = 3.6, color = "white", fontface = "bold") +
-  scale_fill_manual(values = c("Increase > 1 SD" = "#2F7D4A", "Within ±1 SD" = "#737373", "Decrease > 1 SD" = "#B13A3A")) +
-  scale_x_discrete(labels = media_short) + scale_y_continuous(limits = c(0, 100), breaks = seq(0, 100, 20), expand = expansion(mult = c(0, .02))) +
-  labs(title = NULL,
-       x = NULL, y = "Matched pairs (%)",
-       caption = NULL) + theme_journal(9)
-save_figure(p6, "Figure_6_journal", 6.5, 5.2)
-write_csv(f6sum, file.path(out_dir, "data", "Figure_6_summary.csv"))
-
-# A compact preview sheet for visual QA only.
-preview <- ((p1 + plot_annotation(title = NULL, caption = NULL)) / (p2 + plot_annotation(title = NULL, caption = NULL)) /
-              (p3 + labs(caption = NULL)) / (p4 + labs(caption = NULL)) / (p5 + labs(caption = NULL)) / (p6 + labs(caption = NULL))) +
-  plot_annotation(title = "Journal-style figure set: visual review sheet")
-ggsave(file.path(out_dir, "Figure_set_preview.png"), preview, width = 12, height = 31, dpi = 180, bg = "white", device = ragg::agg_png)
-
-writeLines(c(
-  "All figures are generated from the locally corrected 86-pair dataset.",
-  "Figure 2 removes punctuation while retaining numbers and symbols; its numerator and denominator use the same token stream.",
-  "Figures 1 and 3-6 use the corrected main metrics (punctuation, symbols, and numbers removed), matching the corrected replication package.",
-  "Figure 1 uses chunked full-transcript BERT semantic distance.",
-  "Figure 3 uses the January 7-14, 2026 Instagram UTC event window and Welch confidence intervals.",
-  "Figure 4 defines overlap share by cleaned token counts rather than character counts.",
-  "Figure 5 uses actual complete-Reel sentiment intensity and excludes empty components.",
-  "Figure 6 retains the original one-SD classification rule but labels it as thresholded net-sentiment change rather than a polarity pivot."
-), file.path(out_dir, "METHOD_NOTES.txt"))
-
-cat("Generated Figures 1-6 in", out_dir, "\n")
+# Figure 4
+root='output/data'
+w<-read_data('output/data/text.csv') %>% filter(Text_Type %in% c('IG_Overall','IG_Overlap','IG_Original')) %>% left_join(arousal,by=c('Pair_ID','Text_Type')) %>% select(Pair_ID,Media,Text_Type,Tokens,Intensity,Arousal) %>% pivot_wider(names_from=Text_Type,values_from=c(Tokens,Intensity,Arousal)) %>% filter(Tokens_IG_Original>0,Tokens_IG_Overlap>0)
+stopifnot(nrow(w)==77)
+d<-map_dfr(c('Intensity','Arousal'),function(measure){map_dfr(c('IG_Overlap','IG_Original'),function(component){w %>% transmute(Pair_ID,Media,Measure=ifelse(measure=='Intensity','Sentiment intensity','Lexical arousal'),Component=ifelse(component=='IG_Overlap','Overlap','Original'),X=.data[[paste0(measure,'_',component)]],Y=.data[[paste0(measure,'_IG_Overall')]])})}) %>% group_by(Media,Measure,Component) %>% mutate(X_z=as.numeric(scale(X)),Y_z=as.numeric(scale(Y))) %>% ungroup()
+stopifnot(all(is.finite(d$X_z)),all(is.finite(d$Y_z)))
+d<-d %>% mutate(Media=factor(Media,levels=c('Associated Press','USA TODAY','CNN','Newsmax')),Measure=factor(Measure,levels=c('Sentiment intensity','Lexical arousal')),Component=factor(Component,levels=c('Overlap','Original')))
+ct<-d %>% group_by(Media,Measure,Component) %>% group_modify(~{tt<-cor.test(.x$X,.x$Y);tibble(N=nrow(.x),r=unname(tt$estimate),p=tt$p.value)})
+write_csv(d,file.path(root,'plot_data.csv'));write_csv(ct,file.path(root,'correlations.csv'))
+p<-ggplot(d,aes(X_z,Y_z,color=Measure,linetype=Component,shape=Component,group=interaction(Measure,Component)))+geom_hline(yintercept=0,color='grey85',linewidth=.3)+geom_vline(xintercept=0,color='grey85',linewidth=.3)+geom_point(alpha=.12,size=1.0)+geom_smooth(method='lm',formula=y~x,se=TRUE,fill='grey65',alpha=.08,linewidth=1.1)+facet_wrap(~Media,nrow=2,ncol=2,labeller=as_labeller(c('Associated Press'='AP','USA TODAY'='USA Today','CNN'='CNN','Newsmax'='Newsmax')))+scale_color_manual(values=c('Sentiment intensity'='#B13A3A','Lexical arousal'='#2468A2'))+scale_linetype_manual(values=c(Overlap='solid',Original='dashed'))+scale_shape_manual(values=c(Overlap=16,Original=15))+labs(x='Component score (within-outlet z-score)',y='Complete-Reel score (within-outlet z-score)',color=NULL,linetype=NULL,shape=NULL)+theme_classic(base_size=10)+theme(legend.position='top',legend.box='vertical',legend.key.width=unit(1.4,'cm'),strip.background=element_blank(),strip.text=element_text(face='bold'),panel.grid.major.y=element_line(color='grey85',linetype='dotted',linewidth=.3),panel.spacing=unit(1,'lines'))+guides(color=guide_legend(order=1,override.aes=list(linetype=1,shape=NA)),linetype=guide_legend(order=2,override.aes=list(color='grey25')),shape=guide_legend(order=2))
+save_figure(p,"Figure_4_journal",6.5,6.3)
